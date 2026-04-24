@@ -1,18 +1,33 @@
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, abort
 from flask_cors import CORS
 
 app = Flask(__name__)
 CORS(app)  # This will enable CORS for all routes
+app.config['JSON_SORT_KEYS'] = False
 
 POSTS = [
     {"id": 1, "title": "First post", "content": "This is the first post."},
     {"id": 2, "title": "Second post", "content": "This is the second post."},
 ]
 
+ALLOWED_CATEGORIES = ["title", "content"]
+ALLOWED_DIRECTIONS = ["asc", "desc"]
+
+
 def validate_post(post_data):
-    if 'title' not in post_data or 'content' not in post_data:
-        return False
-    return True
+    if 'title' not in post_data:
+        return "Invalid request: 'title' is missing"
+    if 'content' not in post_data:
+        return "Invalid request: 'content' is missing"
+    return None
+
+
+def validate_sort_params(sort_categories, sort_directions):
+    if sort_categories not in ALLOWED_CATEGORIES:
+        return "Invalid category! Allowed categories are: title, content"
+    if sort_directions not in ALLOWED_DIRECTIONS:
+        return "Invalid direction! Allowed directions are: asc, desc"
+    return None
 
 
 def find_post_by_id(post_id):
@@ -25,35 +40,94 @@ def find_post_by_id(post_id):
 @app.route('/api/posts', methods=['GET', 'POST'])
 def get_posts():
     if request.method == 'POST':
-        new_post = request.get_json()
-        if not validate_post(new_post):
-            return jsonify({"error": "Invalid post data"}), 400
-        new_id = max(post['id'] for post in POSTS) + 1
-        new_post['id'] = new_id
-
+        data = request.get_json()
+        bad_request = validate_post(data)
+        if bad_request:
+            return jsonify({"error": bad_request}), 400
+        if not POSTS:
+            new_id = 1
+        else:
+            new_id = max(post['id'] for post in POSTS) + 1
+        new_post = {
+                    'id': new_id,
+                    'title': data['title'],
+                    'content': data['content']
+                    }
         POSTS.append(new_post)
-
         return jsonify(new_post)
 
     else:
-        return jsonify(POSTS)
+        sort_category = request.args.get('sort')
+        sort_direction = request.args.get('direction')
+        if sort_category or sort_direction:
+            sort_error = validate_sort_params(sort_category, sort_direction)
+            if sort_error:
+                return jsonify({"error": sort_error}), 400
+            if sort_direction == 'asc':
+                sorted_list =  sorted(POSTS, key=lambda post: post[sort_category])
+                return jsonify(sorted_list)
+            else:
+                sorted_list =  sorted(POSTS, key=lambda post: post[sort_category], reverse=True)
+                return jsonify(sorted_list)
+        else:
+            return jsonify(POSTS)
 
 
-@app.route('/api/posts/<int:id>', methods=['DELETE'])
-def delete(id):
-    post = find_post_by_id(id)
+@app.route('/api/posts/<int:post_id>', methods=['DELETE'])
+def delete(post_id):
+    post = find_post_by_id(post_id)
     if post is None:
-        return 'Post not found', 404
+        abort(404)
     else:
         POSTS.remove(post)
 
-    delete_answer = {'message':"Post with id <id> has been deleted successfully"}
-    return jsonify(delete_answer)
+    return jsonify({'message':f"Post with id {post_id} has been deleted successfully"})
+
+
+@app.route('/api/posts/<int:post_id>', methods=['PUT'])
+def update(post_id):
+    post = find_post_by_id(post_id)
+    if post is None:
+        abort(404)
+    data = request.get_json()
+    if 'title' in data:
+        post['title'] = data['title']
+    if 'content' in data:
+        post['content'] = data['content']
+
+    return jsonify(post)
+
+
+@app.route('/api/posts/search', methods=['GET'])
+def search():
+    filtered_posts = []
+    search_title = request.args.get('title')
+    search_content = request.args.get('content')
+    if search_title and search_content:
+        filtered_posts = [post for post in POSTS
+                          if search_title.lower()
+                          in str(post['title']).lower()
+                          and search_content.lower() in str(post['content']).lower()]
+    elif search_title:
+        filtered_posts = [post for post in POSTS
+                          if search_title.lower()
+                          in str(post['title']).lower()]
+    elif search_content:
+        filtered_posts = [post for post in POSTS
+                          if search_content.lower()
+                          in str(post['content']).lower()]
+
+    return jsonify(filtered_posts)
 
 
 @app.errorhandler(404)
 def not_found_error(error):
-    return jsonify({"error": "Not Found"}), 404
+    return jsonify({"error": "Post not Found"}), 404
+
+
+@app.errorhandler(405)
+def method_not_allowed(error):
+    return jsonify({"error": "Method not allowed"}), 405
 
 
 if __name__ == '__main__':
